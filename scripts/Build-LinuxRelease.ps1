@@ -41,12 +41,9 @@ files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in core.iterdir()
 (core/'reborn-integration-core.json').write_text(json.dumps({'schema':1,'integrationVersion':active['version'],'runtime':'linux-x64','files':files},indent=2))
 PY
 cd source
-mkdir -p ../build-tools
 if ! command -v npm >/dev/null 2>&1; then
-  npm() { node "$HOME/.local/node/node-v22.20.0-linux-x64/lib/node_modules/npm/bin/npm-cli.js" "$@"; }
+  export PATH="$HOME/.local/node/node-v22.20.0-linux-x64/lib/node_modules/npm/bin:$PATH"
 fi
-npm install --prefix ../build-tools --no-save --no-package-lock --no-audit --no-fund node@22.23.2
-export PATH="$(cd ../build-tools/node_modules/node/bin && pwd):$PATH"
 npm ci --ignore-scripts --no-audit --no-fund
 node scripts/build-release.cjs linux-x64 ../native ../New-AppIntegrationBundle.ps1
 node --check desktop.cjs
