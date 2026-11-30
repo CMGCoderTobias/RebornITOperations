@@ -73,6 +73,8 @@ class Store:
             db.execute('UPDATE settings SET data=? WHERE id=1', (json.dumps(doc['settings']),))
             if revoke_keys:
                 db.execute('DELETE FROM automation_keys')
+            from mobile import invalidate_import
+            invalidate_import(db, {a['id'] for a in doc['assets']}, revoke_keys)
         return saved
 
     def clients(self):

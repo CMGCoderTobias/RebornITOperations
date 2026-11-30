@@ -17,6 +17,7 @@ from storage import Store
 from automation import allowed_fields, new_client, token_hash, build_report
 from aws_inventory import AWSConnection
 from watchdog_inventory import WatchdogInventory
+from mobile import MobileService, MobileServer, APIError
 
 ROOT = Path(__file__).resolve().parent
 VERSION = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))['version']
@@ -34,16 +35,27 @@ class Server(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(32)
         self.lock = threading.RLock()
         super().__init__(address, Handler)
+        self.mobile = MobileService(self)
+        self.mobile_listener = None
         self.aws = AWSConnection(self)
         self.aws.start()
         self.watchdog=WatchdogInventory(self)
         self.watchdog.start()
 
     def server_close(self):
+        if getattr(self, 'mobile_listener', None):
+            self.mobile_listener.shutdown()
+            self.mobile_listener.server_close()
+            self.mobile_listener = None
         if hasattr(self, 'watchdog'):self.watchdog.stop.set()
         if hasattr(self, 'aws'):
             self.aws.stop.set()
         super().server_close()
+
+    def start_mobile(self, port):
+        self.mobile_listener = MobileServer(('127.0.0.1', port), self.mobile)
+        self.mobile_port = self.mobile_listener.server_port
+        threading.Thread(target=self.mobile_listener.serve_forever, daemon=True).start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -70,6 +82,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             return self.send({'error': 'Local access only'}, 403)
         path = urlparse(self.path).path
+        if path == '/api/mobile/admin/state':
+            origin = self.headers.get('Origin')
+            if (origin and origin not in [f'http://127.0.0.1:{self.server.server_port}', f'http://localhost:{self.server.server_port}']) or not secrets.compare_digest(self.headers.get('X-Reborn-Token', ''), self.server.token):
+                return self.send({'error':'Desktop authorization required.'},403)
+            return self.send(self.server.mobile.snapshot())
         if path == '/api/health':
             return self.send({'app': 'RebornITOperations', 'version': VERSION})
         if path == '/api/automation/asset':
@@ -99,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(csv_export(doc), mime='text/csv; charset=utf-8', filename='reborn-inventory.csv')
             if fmt == 'markdown':
                 return self.send(markdown_export(doc), mime='text/markdown; charset=utf-8', filename='reborn-inventory.md')
-        files = {'/': 'index.html', '/app.js': 'app.js', '/styles.css': 'styles.css', '/automation-ui.js': 'automation-ui.js', '/aws-ui.js': 'aws-ui.js'}
+        files = {'/': 'index.html', '/app.js': 'app.js', '/styles.css': 'styles.css', '/automation-ui.js': 'automation-ui.js', '/aws-ui.js': 'aws-ui.js', '/mobile-ui.js':'mobile-ui.js'}
         if path in files:
             file = ROOT / 'web' / files[path]
             return self.send(file.read_bytes(), mime=(mimetypes.guess_type(file.name)[0] or 'text/plain') + '; charset=utf-8')
@@ -126,6 +143,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(result)
         except ConflictError as exc:
             self.send({'error': str(exc)}, 409)
+        except APIError as exc:
+            self.send({'error':exc.message,'code':exc.code},exc.status)
         except (ValueError, KeyError, TypeError, sqlite3.IntegrityError) as exc:
             self.send({'error': str(exc)}, 400)
         except Exception:
@@ -167,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send({'error': 'Could not record report. The inventory was not verified.'}, 500)
 
     def mutate(self, path, body):
+        if path.startswith('/api/mobile/admin/'):
+            return self.server.mobile.admin(path.rsplit('/',1)[-1],body)
         store = self.server.store
         doc = store.read()
         if path == '/api/aws/reconcile':
@@ -318,9 +339,16 @@ def main():
     parser.add_argument('--db', default=str(ROOT / 'data' / 'inventory.sqlite3'))
     parser.add_argument('--open', action='store_true')
     parser.add_argument('--desktop', action='store_true', help='Emit readiness JSON and stop when desktop stdin closes.')
+    parser.add_argument('--mobile-port', type=int, default=8743, help='Loopback-only bridge API port; 0 disables it.')
     args = parser.parse_args()
     try:
         server = Server(('127.0.0.1', args.port), args.db)
+        if args.mobile_port:
+            try:
+                server.start_mobile(args.mobile_port)
+            except Exception:
+                server.server_close()
+                raise
     except OSError as exc:
         raise SystemExit(f'Cannot start local server: {exc}. If already running, open http://127.0.0.1:{args.port}; otherwise choose --port 8742.')
     url = f'http://127.0.0.1:{server.server_port}'

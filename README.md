@@ -18,6 +18,18 @@ Client settings remain outside versioned application packages. Linux uses `$XDG_
 
 Maintenance completion records checked and unchecked steps plus review notes. Automation observations retain the latest state and bounded failures. AWS billing refreshes require an explicit fee acknowledgement; the monthly schedule reuses cached billing between runs.
 
+## Mobile maintenance sessions
+
+Both desktop clients share **Mobile maintenance**: register a phone asset, issue
+separate Windows/Linux bridge credentials, request a checklist run, and inspect
+its automated/manual evidence. Explicitly triggered runs can complete maintenance
+directly; no second desktop approval is required. This feature does not provide
+continuous device heartbeat (ZachsDeviceCoordinator owns that integration).
+
+The authenticated bridge API is isolated on backend loopback port 8743. The
+server never runs ADB. See [the v1 API contract](docs/mobile-agent-api-v1.md) for
+exact schemas, scopes, offline sync, credential setup and safe tunnel routing.
+
 ## Signed desktop releases
 
 Reborn Update Agent adopts the existing installation, stages signed packages, launches a candidate, and accepts health only after the UI loads successfully. Backend files and inventory are excluded from client packages.

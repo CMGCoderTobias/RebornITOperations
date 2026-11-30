@@ -32,3 +32,8 @@
 !/scripts/Build-LinuxRelease.ps1
 
 !/preload.cjs
+
+# Public bridge API contract only; operational documentation stays private.
+!/docs/
+/docs/*
+!/docs/mobile-agent-api-v1.md
