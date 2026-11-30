@@ -14,7 +14,7 @@ function mobileView() {
     (mobileState.devices.length?mobileState.devices.map(d=>`<section class="panel">${panelHead(d.label,asset(d.asset_id)?.name||'Asset removed')}
       <div class="detail-body"><p>${badge(d.enabled?'ACTIVE':'REVOKED')} ${d.enabled?button('Add Windows/Linux bridge','mobile-issue',d.id)+button('Request maintenance','mobile-request',d.id)+button('Revoke device','mobile-revoke-device',d.id,'btn danger'):button('Re-enable registration','mobile-enable',d.id)}</p>
       <h3>Bridge credentials</h3>${d.credentials.map(k=>`<p><strong>${esc(k.bridge_name)}</strong> · ${esc(k.platform)} · ${k.revoked?'Revoked':'Expires '+day(k.expires_at)}<br><small>${k.scopes.map(esc).join(', ')}</small> ${!k.revoked&&d.enabled?button('Rotate key','mobile-rotate',k.id,'btn small')+button('Revoke key','mobile-revoke-key',k.id,'btn small danger'):''}</p>`).join('')}
-      <h3>Maintenance sessions</h3>${d.runs.length?d.runs.map(r=>`<p><strong>${esc(r.procedure.title)}</strong> · ${esc(r.status)} ${r.status==='pending'&&Date.parse(r.expires_at)<Date.now()?'(expired; cancel and request again)':''}<br><small>Requested ${esc(new Date(r.created_at).toLocaleString())}</small> ${r.result?button('View results','mobile-results',r.id,'btn small'):''} ${['pending','claimed'].includes(r.status)?button('Cancel','mobile-cancel',r.id,'btn small'):''}</p>`).join(''):'<p>No maintenance requested.</p>'}
+      <h3>Maintenance sessions</h3>${d.runs.length?d.runs.map(r=>`<p><strong>${esc(r.procedure.title)}</strong> · ${esc(r.status)} ${r.status==='pending'&&Date.parse(r.expires_at)<Date.now()?'(expired; cancel and request again)':''}<br><small>Requested ${esc(new Date(r.created_at).toLocaleString())}</small> ${r.status==='pending'?button('Connect ADB device','mobile-connect-adb',d.id,'btn small primary'):''} ${r.result?button('View results','mobile-results',r.id,'btn small'):''} ${['pending','claimed'].includes(r.status)?button('Cancel','mobile-cancel',r.id,'btn small'):''}</p>`).join(''):'<p>No maintenance requested.</p>'}
       <h3>Observations and incidents</h3>${d.reports.length?d.reports.map(r=>`<details><summary>${esc(title(r.kind))} · observed ${esc(new Date(r.observed_at).toLocaleString())}</summary><pre class="code-example">${esc(JSON.stringify(r.payload,null,2))}</pre>${r.kind==='inventory'&&!r.reviewed_at&&d.enabled?button('Review inventory update','mobile-apply',d.id+'|'+r.record_id,'btn small'):''}</details>`).join(''):'<p>No debug reports received.</p>'}
       <details><summary>Audit trail</summary>${d.audit.map(e=>`<p>${esc(new Date(e.at).toLocaleString())} · ${esc(e.action)} · ${esc(e.actor)}</p>`).join('')}</details></div></section>`).join(''):empty('No mobile maintenance connections','Register an existing phone asset, then save a scoped key on each computer’s bridge.'));
 }
@@ -49,6 +49,14 @@ Object.assign(actions,{
     const d=mobileDevice(id);if(!d.procedures.length){notify('Create a maintenance checklist for this asset first.');return;}
     const requestId=crypto.randomUUID();
     openModal('Request a maintenance session',select('procedure_id','Assigned checklist',d.procedures.map(p=>[p.id,p.title]),d.procedures[0].id)+'<p>Only a connected, authorized Windows or Linux bridge can claim this request. The bridge must obtain local confirmation before running checks. This does not enable continuous ADB.</p>',async form=>{const p=d.procedures.find(p=>p.id===form.get('procedure_id'));await api('mobile/admin/request-run',{device_id:id,procedure_id:p.id,procedure_revision:p.revision,request_id:requestId});await changed('Maintenance requested');},'Request checks');
+  },
+  'mobile-connect-adb':async id=>{
+    if(!window.rebornDesktop?.detectAdb){notify('ADB detection is available from the desktop app.');return;}
+    const result=await window.rebornDesktop.detectAdb();
+    const ready=(result.devices||[]).filter(d=>d.status==='device');
+    if(ready.length){notify(`ADB device detected: ${ready.map(d=>d.serial).join(', ')}. The maintenance bridge can now claim this session.`);}
+    else if((result.devices||[]).some(d=>d.status==='unauthorized'))notify('Phone detected. Unlock it and approve the USB debugging prompt, then press Connect ADB device again.');
+    else notify(result.error||'No USB ADB device detected. Connect and unlock the phone, then retry.');
   },
   'mobile-cancel':id=>confirmAction('Cancel this session?','The backend will reject further results for this run. This does not stop any check already executing on the bridge; stop it locally if needed.',async()=>{await api('mobile/admin/cancel-run',{run_id:id});await changed('Session cancelled');},'Cancel session'),
   'mobile-results':id=>{

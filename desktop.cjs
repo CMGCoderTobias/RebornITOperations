@@ -1,5 +1,5 @@
 'use strict';
-const {app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, session} = require('electron');
+const {app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, session, ipcMain} = require('electron');
 const {spawn} = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -31,6 +31,21 @@ const port = process.env.REBORN_PORT || '8741';
 let win, tray, quitting = false, appUrl;
 fs.mkdirSync(dataDir, {recursive:true});
 function log(message) { fs.appendFileSync(path.join(dataDir,'desktop.log'),new Date().toISOString()+' '+message+'\n'); }
+function detectAdb() {
+  return new Promise(resolve => {
+    const child = spawn(process.platform === 'win32' ? 'adb.exe' : 'adb', ['devices','-l'], {windowsHide:true, stdio:['ignore','pipe','pipe']});
+    let stdout='', stderr='';
+    child.stdout.on('data', chunk => { stdout += chunk.toString(); });
+    child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+    child.on('error', error => resolve({ok:false, devices:[], error:error.code === 'ENOENT' ? 'ADB is not installed or is not on PATH.' : error.message}));
+    child.on('close', code => {
+      const devices = stdout.split(/\r?\n/).slice(1).map(line => line.trim()).filter(line => line && !line.startsWith('*'))
+        .map(line => { const [serial,status,...details] = line.split(/\s+/); return {serial,status,details:details.join(' ')}; });
+      resolve({ok:code===0, devices, error:code===0?'':(stderr.trim()||`ADB exited with code ${code}.`)});
+    });
+  });
+}
+ipcMain.handle('reborn:detect-adb', detectAdb);
 app.setName('Reborn IT Operations');
 app.setAppUserModelId('com.reborn.itoperations');
 app.setPath('userData', path.join(dataDir, 'desktop-profile'));
