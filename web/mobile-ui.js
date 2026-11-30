@@ -19,10 +19,17 @@ function mobileView() {
       <h3>Observations and incidents</h3>${d.reports.length?d.reports.map(r=>`<details><summary>${esc(title(r.kind))} · observed ${esc(new Date(r.observed_at).toLocaleString())}</summary><pre class="code-example">${esc(JSON.stringify(r.payload,null,2))}</pre>${r.kind==='inventory'&&!r.reviewed_at&&d.enabled?button('Review inventory update','mobile-apply',d.id+'|'+r.record_id,'btn small'):''}</details>`).join(''):'<p>No debug reports received.</p>'}
       <details><summary>Audit trail</summary>${d.audit.map(e=>`<p>${esc(new Date(e.at).toLocaleString())} · ${esc(e.action)} · ${esc(e.actor)}</p>`).join('')}</details></div></section>`).join(''):empty('No mobile maintenance connections','Register an existing phone asset, then save a scoped key on each computer’s bridge.'));
 }
-function mobileSecret(result) {
+async function mobileSecret(result) {
   const k=result.credential;
   pendingMobileCredential={deviceId:k.device_id,credentialId:k.id,bridgeName:k.bridge_name,secret:result.secret};
-  $('#dialog').innerHTML=`<div class="dialog-head"><h2 id="dialog-title">Save the bridge credential</h2>${button('×','close','','text-link')}</div><div class="dialog-body"><p>Save this key only in this computer’s protected desktop storage. Do not put it on the phone or in inventory notes. It will not be shown again.</p><label class="field">Credential<input readonly autocomplete="off" spellcheck="false" value="${esc(result.secret)}"></label><p>Device ID: <code>${esc(k.device_id)}</code><br>Credential ID: <code>${esc(k.id)}</code></p><p>The bridge connects through a temporary local ADB session to the backend’s loopback mobile API on port 8743.</p></div><div class="dialog-foot">${button('Save on this computer','mobile-save-credential','','btn primary')}${button('Close','close','','btn')}</div>`;
+  try {
+    if(!window.rebornDesktop?.saveMobileCredential)throw Error('Protected desktop storage is unavailable.');
+    await window.rebornDesktop.saveMobileCredential(pendingMobileCredential);
+    pendingMobileCredential=null;
+    $('#dialog').innerHTML=`<div class="dialog-head"><h2 id="dialog-title">Bridge credential saved</h2>${button('×','close','','text-link')}</div><div class="dialog-body"><p>This computer’s scoped bridge credential was encrypted and saved automatically. It will be used for future maintenance sessions.</p><p>Device ID: <code>${esc(k.device_id)}</code><br>Credential ID: <code>${esc(k.id)}</code></p><p class="settings-copy">Keep your recovery copy separately. The credential is not stored on the phone or in inventory notes.</p></div><div class="dialog-foot">${button('Close','close','','btn primary')}</div>`;
+  } catch(error) {
+    $('#dialog').innerHTML=`<div class="dialog-head"><h2 id="dialog-title">Credential not saved</h2>${button('×','close','','text-link')}</div><div class="dialog-body"><p>${esc(error.message)}</p><p>Use the recovery copy only as a backup, then retry credential creation after protected desktop storage is available.</p></div><div class="dialog-foot">${button('Close','close','','btn')}</div>`;
+  }
   if(!$('#dialog').open)$('#dialog').showModal();
   $('#dialog').addEventListener('close',()=>{ const field=$('input[readonly]',$('#dialog'));if(field)field.value='';pendingMobileCredential=null; },{once:true});
 }
