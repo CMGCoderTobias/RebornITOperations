@@ -154,14 +154,18 @@ class AWSConnection:
         assets=self.server.store.read()['assets']
         if asset_id and not any(a['id']==asset_id for a in assets):raise ValueError('Select an existing asset.')
         if asset_ids is not None:
-            if not isinstance(asset_ids,list) or len(asset_ids)!=2 or len(set(asset_ids))!=2 or any(not any(a['id']==i for a in assets) for i in asset_ids):
-                raise ValueError('Select two different existing assets for an equal split.')
+            if not isinstance(asset_ids,list) or not 2<=len(asset_ids)<=100 or len(set(asset_ids))!=len(asset_ids) or any(not any(a['id']==i for a in assets) for i in asset_ids):
+                raise ValueError('Select at least two different existing assets for an allocation.')
+        effective_from=body.get('effective_from','')
+        if effective_from:
+            if not isinstance(effective_from,str) or not re.fullmatch(r'\d{4}-\d{2}-01',effective_from):raise ValueError('Use a first-of-month allocation start date.')
+            dt.date.fromisoformat(effective_from)
         plans=body.get('plan_prices')
         if plans is not None:
             if not asset_ids or not isinstance(plans,dict) or set(plans)!=set(asset_ids) or any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or v<0 for v in plans.values()) or sum(plans.values())<=0:
                 raise ValueError('Supply a nonnegative plan price for each linked asset.')
         with self.lock:
-            if plans is not None:self.billing_links[service]={'asset_ids':asset_ids,'method':'plan_plus_shared_overage','plan_prices':plans}
+            if plans is not None:self.billing_links[service]={'asset_ids':asset_ids,'method':'plan_plus_shared_overage','plan_prices':plans,'effective_from':effective_from}
             elif asset_ids:self.billing_links[service]={'asset_ids':asset_ids,'method':'equal_split'}
             elif asset_id:self.billing_links[service]=asset_id
             else:self.billing_links.pop(service,None)
@@ -195,14 +199,21 @@ class AWSConnection:
                     continue
                 if not isinstance(rule,dict) or rule.get('method')!='plan_plus_shared_overage':continue
                 targets=[next((a for a in doc['assets'] if a['id']==i),None) for i in rule['asset_ids']]
-                if len(targets)!=2 or any(a is None or a.get('provider')!='AWS' or a.get('details',{}).get('account')!=report.get('account') for a in targets):continue
+                if len(targets)<2 or any(a is None or a.get('provider')!='AWS' or a.get('details',{}).get('account')!=report.get('account') for a in targets):continue
+                if period['TimePeriod']['Start']<rule.get('effective_from',''):continue
                 groups=[g for g in period.get('Groups',[]) if g['Keys'][0]==service]
                 if not groups or any(g['Metrics']['UnblendedCost']['Unit']!='USD' for g in groups):continue
                 total=cents(sum(Decimal(g['Metrics']['UnblendedCost']['Amount']) for g in groups))
                 bases=[cents(rule['plan_prices'][a['id']]) for a in targets]
                 remainder=total-sum(bases)
-                first=bases[0]+remainder//2 if remainder>=0 else int((Decimal(total)*bases[0]/sum(bases)).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
-                for a,amount in zip(targets,[first,total-first]):
+                if remainder>=0:
+                    share,extra=divmod(remainder,len(targets))
+                    amounts=[base+share+(1 if index>=len(targets)-extra else 0) for index,base in enumerate(bases)]
+                else:
+                    exact=[Decimal(total)*base/sum(bases) for base in bases]
+                    amounts=[int(value) for value in exact]
+                    for index in sorted(range(len(targets)),key=lambda i:exact[i]-amounts[i],reverse=True)[:total-sum(amounts)]:amounts[index]+=1
+                for a,amount in zip(targets,amounts):
                     marker='[AWS allocated recurring cost]'
                     notes=a.get('cost_notes','').split(marker)[0].rstrip()
                     note=f"{marker}\n{period['TimePeriod']['Start']} to {period['TimePeriod']['End']} (end exclusive): ${amount/100:.2f}/month allocated from {service}. Plan first, shared overage; below-plan totals use proportional allocation. User allocation, not an itemized AWS charge. Updated from cached billing; current partial month excluded."

@@ -4,8 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 async function main() {
-  const [rid, updaterArtifacts] = process.argv.slice(2);
-  if (!['win-x64', 'linux-x64'].includes(rid) || !updaterArtifacts) throw Error('Usage: node scripts/build-release.cjs <win-x64|linux-x64> <native-updater-artifacts>');
+  const [rid, updaterArtifacts, bundleScriptArgument] = process.argv.slice(2);
+  if (!['win-x64', 'linux-x64'].includes(rid) || !updaterArtifacts) throw Error('Usage: node scripts/build-release.cjs <win-x64|linux-x64> <native-updater-artifacts> [New-AppIntegrationBundle.ps1]');
   if ((rid.startsWith('win') ? 'win32' : 'linux') !== process.platform) throw Error('Build each release on its matching operating system.');
   const root = path.resolve(__dirname, '..');
   const pkg = require('../package.json');
@@ -23,14 +23,23 @@ async function main() {
   fs.mkdirSync(application,{recursive:true});
   for (const name of ['desktop.cjs','preload.cjs','assets']) fs.cpSync(path.join(root,name),path.join(application,name),{recursive:true});
   fs.writeFileSync(path.join(application,'package.json'),JSON.stringify({name:pkg.name,productName:pkg.productName,version:pkg.version,main:pkg.main}));
-  const suffix=windows?'.exe':'';
-  for (const [folder,name] of [['bootstrap','RebornUpdateBootstrap'],['launcher','RebornAppLauncher']]) fs.copyFileSync(path.join(updaterArtifacts,folder,name+suffix),path.join(output,name+suffix));
   const config=JSON.parse(fs.readFileSync(path.join(root,'updates','app.json'),'utf8'));
   config.currentVersion=pkg.version;
   config.executable=windows?'RebornITOperations.exe':'reborn-it.sh';
-  fs.writeFileSync(path.join(output,'rebornitoperations.app.json'),JSON.stringify(config,null,2));
-  fs.copyFileSync(path.join(root,'updates','agent-bootstrap.json'),path.join(output,'agent-bootstrap.json'));
-  fs.writeFileSync(path.join(output,'reborn-launch.json'),JSON.stringify({schema:1,appId:config.appId,displayName:config.displayName,fallbackExecutable:config.executable}));
+  const integration=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'reborn-it-integration-'));
+  try {
+    const input=path.join(integration,'input'),bundle=path.join(integration,'bundle');
+    fs.mkdirSync(input,{recursive:true});
+    const appConfig=path.join(input,'app-config.json');
+    fs.writeFileSync(appConfig,JSON.stringify(config,null,2));
+    const bundleScript=path.resolve(bundleScriptArgument||path.join(root,'../RebornUpdateAgent/scripts/New-AppIntegrationBundle.ps1'));
+    const bundled=spawnSync('pwsh',['-NoProfile','-File',bundleScript,'-Runtime',rid,'-AppConfig',appConfig,
+      '-BootstrapConfig',path.join(root,'updates','agent-bootstrap.json'),'-AppVersion',pkg.version,
+      '-ArtifactRoot',path.resolve(updaterArtifacts),'-OutputDirectory',bundle],{stdio:'inherit'});
+    if(bundled.status!==0)throw Error('Universal Reborn updater integration bundle failed');
+    fs.cpSync(bundle,output,{recursive:true});
+    fs.copyFileSync(path.join(bundle,'app-config.json'),path.join(output,'rebornitoperations.app.json'));
+  } finally { fs.rmSync(integration,{recursive:true,force:true}); }
   if (!windows) {
     fs.writeFileSync(path.join(output,'reborn-it.sh'),fs.readFileSync(path.join(root,'scripts','reborn-it.sh'),'utf8').replace(/\r\n/g,'\n'),{mode:0o755});
     for (const name of ['reborn-it.sh','RebornUpdateBootstrap','RebornAppLauncher']) fs.chmodSync(path.join(output,name),0o755);
