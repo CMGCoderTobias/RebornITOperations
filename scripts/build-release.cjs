@@ -45,9 +45,9 @@ async function main() {
     for (const name of ['reborn-it.sh','RebornUpdateBootstrap','RebornAppLauncher']) fs.chmodSync(path.join(output,name),0o755);
   }
   if (windows) {
-    const revision=spawnSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'});
-    if(revision.status!==0) throw Error('Cannot record release source revision');
-    fs.writeFileSync(path.join(output,'build-provenance.json'),JSON.stringify({sourceCommit:revision.stdout.trim(),version:pkg.version,rid,buildOS:'Windows',architecture:process.arch,node:process.version},null,2));
+    const revision=process.env.REBORN_SOURCE_COMMIT||spawnSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).stdout?.trim();
+    if(!revision) throw Error('Cannot record release source revision');
+    fs.writeFileSync(path.join(output,'build-provenance.json'),JSON.stringify({sourceCommit:revision,version:pkg.version,rid,buildOS:'Windows',architecture:process.arch,node:process.version},null,2));
   }
   console.log(output);
 }
