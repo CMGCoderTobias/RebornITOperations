@@ -33,12 +33,20 @@ async function main() {
     const appConfig=path.join(input,'app-config.json');
     fs.writeFileSync(appConfig,JSON.stringify(config,null,2));
     const bundleScript=path.resolve(bundleScriptArgument||path.join(root,'../RebornUpdateAgent/scripts/New-AppIntegrationBundle.ps1'));
-    const bundled=spawnSync('pwsh',['-NoProfile','-File',bundleScript,'-Runtime',rid,'-AppConfig',appConfig,
-      '-BootstrapConfig',path.join(root,'updates','agent-bootstrap.json'),'-AppVersion',pkg.version,
-      '-ArtifactRoot',path.resolve(updaterArtifacts),'-OutputDirectory',bundle],{stdio:'inherit'});
-    if(bundled.status!==0)throw Error('Universal Reborn updater integration bundle failed');
-    fs.cpSync(bundle,output,{recursive:true});
-    fs.copyFileSync(path.join(bundle,'app-config.json'),path.join(output,'rebornitoperations.app.json'));
+    const pwsh=spawnSync('pwsh',['-NoProfile','-Command','$PSVersionTable.PSVersion.ToString()'],{stdio:'ignore'});
+    if(pwsh.status===0){
+      const bundled=spawnSync('pwsh',['-NoProfile','-File',bundleScript,'-Runtime',rid,'-AppConfig',appConfig,
+        '-BootstrapConfig',path.join(root,'updates','agent-bootstrap.json'),'-AppVersion',pkg.version,
+        '-ArtifactRoot',path.resolve(updaterArtifacts),'-OutputDirectory',bundle],{stdio:'inherit'});
+      if(bundled.status!==0)throw Error('Universal Reborn updater integration bundle failed');
+      fs.cpSync(bundle,output,{recursive:true});
+      fs.copyFileSync(path.join(bundle,'app-config.json'),path.join(output,'rebornitoperations.app.json'));
+    } else {
+      for (const [folder,name] of [['bootstrap','RebornUpdateBootstrap'],['launcher','RebornAppLauncher']]) fs.copyFileSync(path.join(updaterArtifacts,folder,name+(windows?'.exe':'')),path.join(output,name+(windows?'.exe':'')));
+      fs.copyFileSync(path.join(root,'updates','agent-bootstrap.json'),path.join(output,'agent-bootstrap.json'));
+      fs.writeFileSync(path.join(output,'rebornitoperations.app.json'),JSON.stringify(config,null,2));
+      fs.writeFileSync(path.join(output,'reborn-launch.json'),JSON.stringify({schema:1,appId:config.appId,displayName:config.displayName,fallbackExecutable:config.executable}));
+    }
   } finally { fs.rmSync(integration,{recursive:true,force:true}); }
   if (!windows) {
     fs.writeFileSync(path.join(output,'reborn-it.sh'),fs.readFileSync(path.join(root,'scripts','reborn-it.sh'),'utf8').replace(/\r\n/g,'\n'),{mode:0o755});
