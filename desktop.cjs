@@ -1,6 +1,7 @@
 'use strict';
-const {app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, session, ipcMain} = require('electron');
+const {app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, session, ipcMain, safeStorage} = require('electron');
 const {spawn} = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -29,6 +30,8 @@ function agentCommand(command) {
 }
 const port = process.env.REBORN_PORT || '8741';
 let win, tray, quitting = false, appUrl;
+let bridgeProcess = null;
+let bridgeRuntime = null;
 fs.mkdirSync(dataDir, {recursive:true});
 function log(message) { fs.appendFileSync(path.join(dataDir,'desktop.log'),new Date().toISOString()+' '+message+'\n'); }
 function detectAdb() {
@@ -46,6 +49,76 @@ function detectAdb() {
   });
 }
 ipcMain.handle('reborn:detect-adb', detectAdb);
+const bridgeCredentialFile = () => path.join(dataDir, 'mobile-bridge-credential.json');
+function validateCredential(value) {
+  if (!value || typeof value !== 'object' || typeof value.secret !== 'string' || !value.secret || typeof value.deviceId !== 'string' || !value.deviceId) throw new Error('A device ID and bridge credential are required.');
+  return {deviceId:value.deviceId, credentialId:String(value.credentialId||''), bridgeName:String(value.bridgeName||''), secret:value.secret};
+}
+function saveBridgeCredential(value) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure desktop credential storage is unavailable.');
+  const credential = validateCredential(value);
+  fs.writeFileSync(bridgeCredentialFile(), JSON.stringify({version:1,encrypted:safeStorage.encryptString(JSON.stringify(credential)).toString('base64')}), {mode:0o600});
+  return {ok:true,deviceId:credential.deviceId,credentialId:credential.credentialId,bridgeName:credential.bridgeName};
+}
+function loadBridgeCredential(deviceId) {
+  const file=bridgeCredentialFile();
+  if(!fs.existsSync(file)) throw new Error('Save this computer’s scoped bridge credential first.');
+  if(!safeStorage.isEncryptionAvailable()) throw new Error('Secure desktop credential storage is unavailable.');
+  const saved=JSON.parse(fs.readFileSync(file,'utf8'));
+  const credential=JSON.parse(safeStorage.decryptString(Buffer.from(saved.encrypted,'base64')));
+  if(credential.deviceId!==deviceId) throw new Error('The saved bridge credential belongs to a different registered device.');
+  return validateCredential(credential);
+}
+const bridgePort = () => Number(process.env.REBORN_BRIDGE_PORT||8765);
+const bridgeUrl = () => `http://127.0.0.1:${bridgePort()}`;
+function bridgePython() { return process.env.REBORN_PYTHON || (process.platform==='win32'?'python':'python3'); }
+function bridgeScript() { return path.join(root,'bridge','reborn_bridge.py'); }
+async function bridgeRequest(method, endpoint, controlToken, body) {
+  const response=await fetch(bridgeUrl()+endpoint,{method,headers:{'X-Reborn-Session-Token':controlToken,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(2500)});
+  const value=await response.json().catch(()=>({error:'Bridge returned invalid JSON.'}));
+  if(!response.ok) { const error=new Error(value.error||`Bridge request failed (${response.status}).`); error.status=response.status; error.value=value; throw error; }
+  return value;
+}
+async function waitForBridge(controlToken) {
+  for(let attempt=0;attempt<20;attempt++) { try { return await bridgeRequest('GET','/v1/session/status',controlToken); } catch { await new Promise(resolve=>setTimeout(resolve,250)); } }
+  throw new Error('The local ADB bridge did not start. Check that Python and ADB are installed.');
+}
+async function stopBridge() {
+  const runtime=bridgeRuntime;
+  if(!runtime && !bridgeProcess)return {ok:true,state:'stopped'};
+  if(runtime) { try { await bridgeRequest('POST','/v1/session/stop',runtime.controlToken); } catch(error) { log('Bridge stop: '+error.message); } }
+  if(bridgeProcess) { bridgeProcess.kill(); bridgeProcess=null; }
+  bridgeRuntime=null;
+  return {ok:true,state:'stopped'};
+}
+async function connectBridge(value) {
+  const deviceId=String(value?.deviceId||'');
+  if(!deviceId) throw new Error('A registered device is required.');
+  const detected=await detectAdb();
+  const ready=(detected.devices||[]).filter(device=>device.status==='device');
+  if(!ready.length) return {ok:false,adb:detected,error:(detected.devices||[]).some(device=>device.status==='unauthorized')?'Unlock the phone and approve USB debugging, then retry.':detected.error||'No authorized USB ADB device detected.'};
+  const credential=loadBridgeCredential(deviceId);
+  await stopBridge();
+  const pairingCode=crypto.randomBytes(9).toString('base64url');
+  const controlToken=crypto.randomBytes(24).toString('base64url');
+  const env={...process.env,REBORN_BRIDGE_TOKEN:pairingCode,REBORN_PAIRING_CODE:pairingCode,REBORN_SESSION_TOKEN:controlToken,REBORN_MOBILE_TOKEN:credential.secret,REBORN_MOBILE_API_URL:process.env.REBORN_MOBILE_API_URL||'http://127.0.0.1:8743',REBORN_DEVICE_SERIAL:ready[0].serial,REBORN_BRIDGE_PORT:String(bridgePort()),REBORN_BRIDGE_BIND:'127.0.0.1',REBORN_BRIDGE_AUTOSTART:'0'};
+  if(!fs.existsSync(bridgeScript())) throw new Error('The managed bridge helper is not installed with this desktop build.');
+  bridgeProcess=spawn(bridgePython(),[bridgeScript()],{env,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  bridgeProcess.stderr.on('data',chunk=>log('Bridge: '+chunk.toString().trim()));
+  bridgeProcess.on('error',error=>log('Bridge process: '+error.message));
+  bridgeProcess.on('exit',()=>{bridgeProcess=null;bridgeRuntime=null;});
+  bridgeRuntime={controlToken,pairingCode,deviceId,serial:ready[0].serial};
+  try {
+    await waitForBridge(controlToken);
+    const started=await bridgeRequest('POST','/v1/session/start',controlToken);
+    const session=started.session||{};
+    return {ok:true,state:session.state,serial:session.serial||ready[0].serial,pairingCode,session};
+  } catch(error) { await stopBridge(); return {ok:false,error:error.message,adb:detected}; }
+}
+ipcMain.handle('reborn:save-mobile-credential',(_event,value)=>saveBridgeCredential(value));
+ipcMain.handle('reborn:connect-adb',(_event,value)=>connectBridge(value));
+ipcMain.handle('reborn:bridge-status',async()=>bridgeRuntime?bridgeRequest('GET','/v1/session/status',bridgeRuntime.controlToken):{session:{state:'stopped'}});
+ipcMain.handle('reborn:disconnect-adb',()=>stopBridge());
 app.setName('Reborn IT Operations');
 app.setAppUserModelId('com.reborn.itoperations');
 app.setPath('userData', path.join(dataDir, 'desktop-profile'));
@@ -56,7 +129,7 @@ else {
   app.on('second-instance', (_event, argv) => argv.includes('--quit') ? app.quit() : showWindow());
   app.on('activate', () => showWindow());
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { quitting = true; });
+  app.on('before-quit', () => { quitting = true; void stopBridge(); });
   app.whenReady().then(start).catch(fail);
 }
 

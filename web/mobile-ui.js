@@ -1,5 +1,6 @@
 'use strict';
 let mobileState = null;
+let pendingMobileCredential = null;
 async function loadMobile() {
   const response = await fetch('/api/mobile/admin/state', {headers:{'X-Reborn-Token':state.token}});
   if (!response.ok) throw Error('Could not load mobile maintenance connections.');
@@ -20,9 +21,10 @@ function mobileView() {
 }
 function mobileSecret(result) {
   const k=result.credential;
-  $('#dialog').innerHTML=`<div class="dialog-head"><h2 id="dialog-title">Save the bridge credential</h2>${button('×','close','','text-link')}</div><div class="dialog-body"><p>Save this key only in ${esc(k.bridge_name)}’s local credential storage. Do not put it on the phone or in inventory notes. It will not be shown again.</p><label class="field">Credential<input readonly autocomplete="off" spellcheck="false" value="${esc(result.secret)}"></label><p>Device ID: <code>${esc(k.device_id)}</code><br>Credential ID: <code>${esc(k.id)}</code></p><p>The bridge connects through a tunnel to the backend’s loopback mobile API (default port 8743). This is separate from the desktop connection.</p></div><div class="dialog-foot">${button('I saved the key','close','','btn primary')}</div>`;
+  pendingMobileCredential={deviceId:k.device_id,credentialId:k.id,bridgeName:k.bridge_name,secret:result.secret};
+  $('#dialog').innerHTML=`<div class="dialog-head"><h2 id="dialog-title">Save the bridge credential</h2>${button('×','close','','text-link')}</div><div class="dialog-body"><p>Save this key only in this computer’s protected desktop storage. Do not put it on the phone or in inventory notes. It will not be shown again.</p><label class="field">Credential<input readonly autocomplete="off" spellcheck="false" value="${esc(result.secret)}"></label><p>Device ID: <code>${esc(k.device_id)}</code><br>Credential ID: <code>${esc(k.id)}</code></p><p>The bridge connects through a temporary local ADB session to the backend’s loopback mobile API on port 8743.</p></div><div class="dialog-foot">${button('Save on this computer','mobile-save-credential','','btn primary')}${button('Close','close','','btn')}</div>`;
   if(!$('#dialog').open)$('#dialog').showModal();
-  $('#dialog').addEventListener('close',()=>{ const field=$('input[readonly]',$('#dialog'));if(field)field.value=''; },{once:true});
+  $('#dialog').addEventListener('close',()=>{ const field=$('input[readonly]',$('#dialog'));if(field)field.value='';pendingMobileCredential=null; },{once:true});
 }
 function mobileKeyForm(d=null) {
   const machines=state.assets.filter(a=>a.type==='Machine'&&!mobileState.devices.some(x=>x.asset_id===a.id));
@@ -51,12 +53,15 @@ Object.assign(actions,{
     openModal('Request a maintenance session',select('procedure_id','Assigned checklist',d.procedures.map(p=>[p.id,p.title]),d.procedures[0].id)+'<p>Only a connected, authorized Windows or Linux bridge can claim this request. The bridge must obtain local confirmation before running checks. This does not enable continuous ADB.</p>',async form=>{const p=d.procedures.find(p=>p.id===form.get('procedure_id'));await api('mobile/admin/request-run',{device_id:id,procedure_id:p.id,procedure_revision:p.revision,request_id:requestId});await changed('Maintenance requested');},'Request checks');
   },
   'mobile-connect-adb':async id=>{
-    if(!window.rebornDesktop?.detectAdb){notify('ADB detection is available from the desktop app.');return;}
-    const result=await window.rebornDesktop.detectAdb();
-    const ready=(result.devices||[]).filter(d=>d.status==='device');
-    if(ready.length){notify(`ADB device detected: ${ready.map(d=>d.serial).join(', ')}. The maintenance bridge can now claim this session.`);}
-    else if((result.devices||[]).some(d=>d.status==='unauthorized'))notify('Phone detected. Unlock it and approve the USB debugging prompt, then press Connect ADB device again.');
-    else notify(result.error||'No USB ADB device detected. Connect and unlock the phone, then retry.');
+    if(!window.rebornDesktop?.connectAdb){notify('Managed ADB connection is available from the desktop app.');return;}
+    const result=await window.rebornDesktop.connectAdb({deviceId:id});
+    if(!result.ok){notify(result.error||'Could not start the managed ADB session.');return;}
+    $('#dialog').innerHTML=`<div class="dialog-head"><h2 id="dialog-title">ADB bridge ready</h2>${button('×','close','','text-link')}</div><div class="dialog-body"><p>Authorized device <strong>${esc(result.serial)}</strong> is connected through the temporary Reborn bridge.</p><p>Open Reborn Debug Agent on the phone, choose <strong>Advanced ADB</strong>, enter this temporary pairing code, and tap <strong>Pair with Reborn IT Operations</strong>:</p><p class="code-example"><strong>${esc(result.pairingCode)}</strong></p><p class="settings-copy">This code expires when the maintenance session stops. It is not the backend credential.</p></div><div class="dialog-foot">${button('Close','close','','btn primary')}</div>`;
+    $('#dialog').showModal();
+  },
+  'mobile-save-credential':async()=>{
+    if(!pendingMobileCredential||!window.rebornDesktop?.saveMobileCredential){notify('Protected desktop storage is unavailable.');return;}
+    await window.rebornDesktop.saveMobileCredential(pendingMobileCredential);pendingMobileCredential=null;notify('Bridge credential saved in protected desktop storage.');
   },
   'mobile-cancel':id=>confirmAction('Cancel this session?','The backend will reject further results for this run. This does not stop any check already executing on the bridge; stop it locally if needed.',async()=>{await api('mobile/admin/cancel-run',{run_id:id});await changed('Session cancelled');},'Cancel session'),
   'mobile-results':id=>{

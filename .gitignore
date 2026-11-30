@@ -30,6 +30,10 @@
 
 !/.gitattributes
 !/scripts/Build-LinuxRelease.ps1
+!/bridge/
+!/bridge/*.py
+!/bridge/*.sh
+!/bridge/*.md
 
 !/preload.cjs
 
