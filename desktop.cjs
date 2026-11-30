@@ -116,6 +116,17 @@ async function connectBridge(value) {
   } catch(error) { await stopBridge(); return {ok:false,error:error.message,adb:detected}; }
 }
 ipcMain.handle('reborn:save-mobile-credential',(_event,value)=>saveBridgeCredential(value));
+ipcMain.handle('reborn:import-mobile-credential',async(_event,value)=>{
+  const deviceId=String(value?.deviceId||'');
+  if(!deviceId) throw new Error('A registered device is required.');
+  const result=await dialog.showOpenDialog(win,{title:'Import legacy bridge credential',properties:['openFile'],filters:[{name:'Credential recovery file',extensions:['txt']},{name:'All files',extensions:['*']} ]});
+  if(result.canceled||!result.filePaths.length)return {ok:false,canceled:true};
+  const source=result.filePaths[0];
+  const raw=fs.readFileSync(source,'utf8').replace(/^\uFEFF/,'').trim();
+  if(!/^[A-Za-z0-9._~:-]{16,512}$/.test(raw))throw new Error('The selected file is not a supported single-line bridge credential.');
+  const saved=saveBridgeCredential({deviceId,credentialId:'legacy-import',bridgeName:'Imported legacy credential',secret:raw});
+  return {...saved,source:path.basename(source)};
+});
 ipcMain.handle('reborn:connect-adb',(_event,value)=>connectBridge(value));
 ipcMain.handle('reborn:bridge-status',async()=>bridgeRuntime?bridgeRequest('GET','/v1/session/status',bridgeRuntime.controlToken):{session:{state:'stopped'}});
 ipcMain.handle('reborn:disconnect-adb',()=>stopBridge());
